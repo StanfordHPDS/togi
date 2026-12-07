@@ -74,7 +74,7 @@ dialect = "bigquery"   # used by sqlfluff unless its own config sets a dialect
 # Version pins for managed tools; omit to use the versions baked into this
 # togi release. A bare `name = "x.y.z"` is a pin.
 [tools]
-ruff = "0.14.0"
+ruff = "0.16.10"
 
 # A tool needing passthrough args (and optionally a pin) uses a
 # `[tools.<name>]` table instead — TOML forbids `air = "..."` and a
@@ -238,7 +238,7 @@ everything here to use the versions baked into this togi release —
 
 There are two shapes:
 
-- **A bare pin** under `[tools]`: `ruff = "0.14.0"`. The value is the exact
+- **A bare pin** under `[tools]`: `ruff = "0.16.10"`. The value is the exact
   version togi installs and runs.
 - **A `[tools.<name>]` table** when a tool needs passthrough args (and
   optionally a pin). Use this form instead of a bare pin whenever you also

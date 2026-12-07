@@ -111,13 +111,28 @@ fn ran_cleanly(output: &Output) -> bool {
     matches!(output.status.code(), Some(0) | Some(1))
 }
 
-/// A tool-error exit turned into an error carrying ruff's own stderr and a
-/// next step.
+/// A tool-error exit turned into an error carrying ruff's own error output
+/// and a next step. Ruff 0.14 reports a file it cannot parse on stderr;
+/// Ruff 0.16 `format --check` reports it on stdout and leaves stderr empty,
+/// so stdout is the fallback, minus the would-reformat lines and summary it
+/// prints for the files that did parse.
 fn tool_failure(invocation: &str, output: &Output) -> anyhow::Error {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let detail = match stderr.trim() {
-        "" => "(no error output)",
-        trimmed => trimmed,
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let reported: Vec<&str> = stdout
+        .lines()
+        .filter(|line| {
+            !line.trim().is_empty()
+                && !line.starts_with("Would reformat: ")
+                && !line.contains("would be reformatted")
+                && !line.contains("already formatted")
+        })
+        .collect();
+    let reported = reported.join("\n");
+    let detail = match (stderr.trim(), reported.as_str()) {
+        ("", "") => "(no error output)",
+        ("", stdout) => stdout,
+        (stderr, _) => stderr,
     };
     let base: anyhow::Result<()> = Err(anyhow::anyhow!(
         "{invocation} failed ({}): {detail}",
@@ -243,9 +258,10 @@ struct RuffFix {
 
 impl RuffFinding {
     fn into_diagnostic(self) -> Diagnostic {
-        // ruff has no severity field: everything is a violation except
-        // syntax errors, which are the one thing the user *must* fix
-        // before the tools can do their job.
+        // togi does not use ruff's own `severity` field (added in ruff
+        // 0.16, which reports every finding as `error`): everything is a
+        // violation except syntax errors, which are the one thing the user
+        // *must* fix before the tools can do their job.
         let severity = match self.code.as_deref() {
             None | Some("invalid-syntax") => Severity::Error,
             Some(_) => Severity::Warning,
@@ -413,7 +429,14 @@ mod tests {
     #[test]
     fn concise_format_check_output_parses_the_would_reformat_files() {
         let changed = parse_format_check(&fixture("format-check-concise.txt"));
-        assert_eq!(changed, paths(&["misformatted.py", "dir/notebook.ipynb"]));
+        assert_eq!(changed, paths(&["dir/notebook.ipynb", "misformatted.py"]));
+    }
+
+    #[test]
+    fn ruff_0_14_format_check_output_still_parses() {
+        // Projects can pin ruff 0.14, which prints `Would reformat: <path>`.
+        let changed = parse_format_check(&fixture("format-check-mixed-ruff-0.14.0.txt"));
+        assert_eq!(changed, paths(&["misformatted.py", "notebook.ipynb"]));
     }
 
     #[test]
@@ -430,9 +453,16 @@ mod tests {
             parse_check_json(&fixture("check-violations.json")).expect("recorded json parses");
         assert_eq!(diagnostics.len(), 4);
 
+        // Ruff 0.16's default rules include I001 (unsorted imports), which
+        // fires on the notebook's import cell.
+        let imports = &diagnostics[0];
+        assert_eq!(imports.path, PathBuf::from("/project/notebook.ipynb"));
+        assert_eq!(imports.code.as_deref(), Some("I001"));
+        assert!(imports.fixable, "I001 has a safe fix");
+
         // Notebook finding: ruff reports the .ipynb path with a
         // cell-relative position.
-        let notebook = &diagnostics[0];
+        let notebook = &diagnostics[1];
         assert_eq!(notebook.path, PathBuf::from("/project/notebook.ipynb"));
         assert_eq!(notebook.code.as_deref(), Some("F401"));
         assert_eq!(notebook.severity, Severity::Warning);
@@ -442,7 +472,7 @@ mod tests {
         assert_eq!(range.end, Some(Position { line: 1, col: 10 }));
 
         // Plain .py finding with a safe fix.
-        let unused = &diagnostics[1];
+        let unused = &diagnostics[2];
         assert_eq!(unused.path, PathBuf::from("/project/violations.py"));
         assert_eq!(unused.code.as_deref(), Some("F401"));
         assert_eq!(unused.message, "`os` imported but unused");
@@ -452,17 +482,25 @@ mod tests {
         );
         assert!(unused.fixable);
 
-        // An unsafe fix is not applied by `--fix`, so it is not "fixable"
-        // from the user's point of view.
-        let none_compare = &diagnostics[2];
-        assert_eq!(none_compare.code.as_deref(), Some("E711"));
-        assert!(!none_compare.fixable, "unsafe fixes are not auto-applied");
-
         // No fix at all.
         let undefined = &diagnostics[3];
         assert_eq!(undefined.code.as_deref(), Some("F821"));
         assert_eq!(undefined.severity, Severity::Warning);
         assert!(!undefined.fixable);
+    }
+
+    #[test]
+    fn recorded_unsafe_fixes_are_not_fixable() {
+        // ruff 0.16 no longer enables E711 by default, so the unsafe-fix
+        // case comes from the ruff 0.14 recording of the same input.
+        let diagnostics = parse_check_json(&fixture("check-violations-ruff-0.14.0.json"))
+            .expect("recorded json parses");
+        assert_eq!(diagnostics.len(), 4);
+        let none_compare = &diagnostics[2];
+        assert_eq!(none_compare.code.as_deref(), Some("E711"));
+        // An unsafe fix is not applied by `--fix`, so it is not "fixable"
+        // from the user's point of view.
+        assert!(!none_compare.fixable, "unsafe fixes are not auto-applied");
     }
 
     #[test]
@@ -499,7 +537,7 @@ mod tests {
             .iter()
             .filter_map(|d| d.code.as_deref())
             .collect();
-        assert_eq!(codes, vec!["E711", "F821"]);
+        assert_eq!(codes, vec!["F821"]);
     }
 
     #[test]
@@ -694,7 +732,7 @@ mod tests {
                 .iter()
                 .filter_map(|d| d.code.as_deref())
                 .collect();
-            assert_eq!(codes, vec!["E711", "F821"]);
+            assert_eq!(codes, vec!["F821"]);
             assert_eq!(
                 recorded_argv(dir.path()),
                 vec![
@@ -741,12 +779,71 @@ mod tests {
         }
 
         #[test]
+        fn a_tool_failure_surfaces_stdout_when_stderr_is_empty() {
+            // ruff 0.16 `format --check` reports an unparsable file on
+            // stdout and writes nothing to stderr.
+            let dir = tempfile::tempdir().expect("tempdir");
+            let bin = shim(
+                dir.path(),
+                &fixture("format-check-error.stdout.txt"),
+                "",
+                2, // ruff exits 2 on tool errors (e.g. unparsable file)
+            );
+            let provider = FakeToolPaths::with_tool(TOOL, bin.to_str().expect("utf8 path"));
+            let config = Config::default();
+            let ctx = ruff_ctx(&config, &provider);
+
+            let err = RuffAdapter
+                .format(&paths(&["syntax_error.py"]), true, &ctx)
+                .expect_err("exit 2 is a tool failure");
+            let rendered = crate::term::render_error(&err, false);
+            assert!(
+                rendered.contains("syntax_error.py:1:12: invalid-syntax: Expected a parameter"),
+                "carries ruff's own report: {rendered}"
+            );
+            assert!(
+                !rendered.contains("(no error output)"),
+                "does not claim ruff was silent: {rendered}"
+            );
+            assert!(rendered.contains("hint:"), "says what to do: {rendered}");
+        }
+
+        #[test]
+        fn a_stdout_tool_failure_leaves_out_the_files_that_would_be_reformatted() {
+            // With other files in the batch, ruff 0.16 prints their
+            // would-reformat lines and a summary next to the parse error.
+            let dir = tempfile::tempdir().expect("tempdir");
+            let bin = shim(
+                dir.path(),
+                &fixture("format-check-error-mixed.stdout.txt"),
+                "",
+                2,
+            );
+            let provider = FakeToolPaths::with_tool(TOOL, bin.to_str().expect("utf8 path"));
+            let config = Config::default();
+            let ctx = ruff_ctx(&config, &provider);
+
+            let err = RuffAdapter
+                .format(&paths(&["misformatted.py", "syntax_error.py"]), true, &ctx)
+                .expect_err("exit 2 is a tool failure");
+            let rendered = crate::term::render_error(&err, false);
+            assert!(
+                rendered.contains("syntax_error.py:1:12: invalid-syntax: Expected a parameter"),
+                "carries the parse error: {rendered}"
+            );
+            assert!(
+                !rendered.contains("misformatted.py") && !rendered.contains("would be reformatted"),
+                "leaves out the formatting report: {rendered}"
+            );
+        }
+
+        #[test]
         fn a_tool_failure_surfaces_stderr_and_a_next_step() {
             let dir = tempfile::tempdir().expect("tempdir");
             let bin = shim(
                 dir.path(),
                 "",
-                &fixture("format-check-error.stderr.txt"),
+                &fixture("format-check-error-ruff-0.14.0.stderr.txt"),
                 2, // ruff exits 2 on tool errors (e.g. unparsable file)
             );
             let provider = FakeToolPaths::with_tool(TOOL, bin.to_str().expect("utf8 path"));

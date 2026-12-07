@@ -32,7 +32,7 @@ use predicates::prelude::*;
 #[cfg(unix)]
 const AIR_DEFAULT: &str = "0.10.0";
 #[cfg(unix)]
-const RUFF_DEFAULT: &str = "0.14.0";
+const RUFF_DEFAULT: &str = "0.16.10";
 #[cfg(unix)]
 const PANACHE_DEFAULT: &str = "3.14.0";
 #[cfg(unix)]

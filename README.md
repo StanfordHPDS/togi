@@ -93,7 +93,7 @@ privately, and never touch your system installs:
 $ togi tools list
 air        0.10.0     github release   installed 2026-07-05
 deptry     0.25.1     uv (PyPI)        installed 2026-07-05
-ruff       0.14.0     github release   installed 2026-07-05
+ruff       0.16.10    github release   installed 2026-12-07
 panache    3.14.0     github release   installed 2026-10-08
 sqlfluff   3.4.0      uv (PyPI)        installed 2026-07-05
 uv         0.9.5      github release   installed 2026-07-05
@@ -102,7 +102,7 @@ $ togi version
 togi 0.1.3
   air 0.10.0
   deptry 0.25.1
-  ruff 0.14.0
+  ruff 0.16.10
   panache 3.14.0
   sqlfluff 3.4.0
   uv 0.9.5

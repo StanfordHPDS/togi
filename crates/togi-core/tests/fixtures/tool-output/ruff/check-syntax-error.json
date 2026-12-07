@@ -13,7 +13,9 @@
       "row": 1
     },
     "message": "Expected a parameter or the end of the parameter list",
+    "name": "invalid-syntax",
     "noqa_row": null,
+    "severity": "error",
     "url": null
   },
   {
@@ -29,8 +31,10 @@
       "column": 13,
       "row": 1
     },
-    "message": "Expected ')', found newline",
+    "message": "Expected `)`, found newline",
+    "name": "invalid-syntax",
     "noqa_row": null,
+    "severity": "error",
     "url": null
   }
 ]

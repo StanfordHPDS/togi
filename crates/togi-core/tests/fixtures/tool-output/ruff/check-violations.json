@@ -1,6 +1,41 @@
 [
   {
     "cell": 1,
+    "code": "I001",
+    "end_location": {
+      "column": 10,
+      "row": 1
+    },
+    "filename": "/project/notebook.ipynb",
+    "fix": {
+      "applicability": "safe",
+      "edits": [
+        {
+          "content": "import os\n\n",
+          "end_location": {
+            "column": 1,
+            "row": 2
+          },
+          "location": {
+            "column": 1,
+            "row": 1
+          }
+        }
+      ],
+      "message": "Organize imports"
+    },
+    "location": {
+      "column": 1,
+      "row": 1
+    },
+    "message": "Import block is un-sorted or un-formatted",
+    "name": "unsorted-imports",
+    "noqa_row": 1,
+    "severity": "error",
+    "url": "https://docs.astral.sh/ruff/rules/unsorted-imports"
+  },
+  {
+    "cell": 1,
     "code": "F401",
     "end_location": {
       "column": 10,
@@ -29,7 +64,9 @@
       "row": 1
     },
     "message": "`os` imported but unused",
+    "name": "unused-import",
     "noqa_row": 1,
+    "severity": "error",
     "url": "https://docs.astral.sh/ruff/rules/unused-import"
   },
   {
@@ -62,41 +99,10 @@
       "row": 3
     },
     "message": "`os` imported but unused",
+    "name": "unused-import",
     "noqa_row": 3,
+    "severity": "error",
     "url": "https://docs.astral.sh/ruff/rules/unused-import"
-  },
-  {
-    "cell": null,
-    "code": "E711",
-    "end_location": {
-      "column": 21,
-      "row": 8
-    },
-    "filename": "/project/violations.py",
-    "fix": {
-      "applicability": "unsafe",
-      "edits": [
-        {
-          "content": "value is None",
-          "end_location": {
-            "column": 21,
-            "row": 8
-          },
-          "location": {
-            "column": 8,
-            "row": 8
-          }
-        }
-      ],
-      "message": "Replace with `cond is None`"
-    },
-    "location": {
-      "column": 17,
-      "row": 8
-    },
-    "message": "Comparison to `None` should be `cond is None`",
-    "noqa_row": 8,
-    "url": "https://docs.astral.sh/ruff/rules/none-comparison"
   },
   {
     "cell": null,
@@ -112,7 +118,9 @@
       "row": 9
     },
     "message": "Undefined name `undefined_thing`",
+    "name": "undefined-name",
     "noqa_row": 9,
+    "severity": "error",
     "url": "https://docs.astral.sh/ruff/rules/undefined-name"
   }
 ]

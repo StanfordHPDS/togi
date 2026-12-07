@@ -1,0 +1,1 @@
+syntax_error.py:1:12: invalid-syntax: Expected a parameter or the end of the parameter list

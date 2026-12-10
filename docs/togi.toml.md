@@ -139,11 +139,11 @@ these that names an existing directory:
 3. `VIRTUAL_ENV`, for environments managed outside uv and activated by hand.
 
 An activated `VIRTUAL_ENV` that belongs to another project or an IDE is
-therefore ignored whenever the project has its own environment; `togi lint -v`
-reports when that happens. The environment must contain
-`lib/python*/site-packages` on Unix or `Lib/site-packages` on Windows. If no usable environment exists, togi
-does not install deptry, does not change the exit status, and prints one note
-on stderr suggesting `uv sync`.
+therefore ignored whenever the project has its own environment;
+`togi lint -v` reports when that happens. The environment must contain
+`lib/python*/site-packages` on Unix or `Lib/site-packages` on Windows. If no
+usable environment exists, togi does not install deptry, does not change the
+exit status, and prints one note on stderr suggesting `uv sync`.
 
 deptry scans the whole project once. On a whole-project invocation, togi
 reports both selected-source and dependency-declaration findings. With

@@ -147,7 +147,7 @@ impl ProjectLinter for DeptryAdapter {
         if ctx.verbose
             && let Some(active) = env.ignored_virtual_env(&environment)
         {
-            crate::term::verbose(&format!(
+            crate::term::verbose_note(&format!(
                 "ignoring VIRTUAL_ENV={} in favor of the project environment {}",
                 active.display(),
                 environment.display()
@@ -212,9 +212,11 @@ impl ProjectLinter for DeptryAdapter {
 /// A path from the environment variable `name`, treating an empty value as
 /// unset.
 fn env_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    non_empty_path(std::env::var_os(name))
+}
+
+fn non_empty_path(value: Option<OsString>) -> Option<PathBuf> {
+    value.filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 fn has_manifest(root: &Path) -> bool {
@@ -384,7 +386,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{DeptryAdapter, DeptryEnv, DeptryPlatform, filter_diagnostics, parse_output};
+    use super::{
+        DeptryAdapter, DeptryEnv, DeptryPlatform, filter_diagnostics, non_empty_path, parse_output,
+    };
     use crate::adapters::test_support::FakeToolPaths;
     use crate::adapters::{Position, ProjectLinter, ProjectScope, Severity, ToolCtx};
     use crate::config::Config;
@@ -587,6 +591,16 @@ mod tests {
         fs::create_dir_all(&dot_venv).unwrap();
         assert_eq!(env.environment(root), Some(dot_venv.clone()));
         assert_eq!(env.ignored_virtual_env(&dot_venv), None);
+    }
+
+    #[test]
+    fn empty_environment_variables_are_treated_as_unset() {
+        assert_eq!(non_empty_path(None), None);
+        assert_eq!(non_empty_path(Some("".into())), None);
+        assert_eq!(
+            non_empty_path(Some("envs/project".into())),
+            Some(PathBuf::from("envs/project"))
+        );
     }
 
     #[test]

@@ -132,7 +132,8 @@ pub const INFO_STYLE: anstyle::Style =
 pub const DIAGNOSTIC_LOCATION_STYLE: anstyle::Style = anstyle::Style::new()
     .bold()
     .fg_color(Some(anstyle::Color::Ansi(anstyle::AnsiColor::Cyan)));
-/// The dimmed prefix of a `-v` "running …" invocation log.
+/// The dimmed style of `-v` output: the prefix of a "running …" invocation
+/// log, and the whole of a verbose note.
 pub(crate) const VERBOSE_STYLE: anstyle::Style = anstyle::Style::new().dimmed();
 
 /// Wrap `text` in `style` when `use_color` is true; plain text otherwise.
@@ -154,6 +155,10 @@ fn render_warn(msg: &str, use_color: bool) -> String {
 
 fn render_verbose(msg: &str, use_color: bool) -> String {
     format!("{} {msg}", paint(VERBOSE_STYLE, "running", use_color))
+}
+
+fn render_verbose_note(msg: &str, use_color: bool) -> String {
+    paint(VERBOSE_STYLE, msg, use_color)
 }
 
 /// Print an unstyled informational line to stdout. Suppressed by `--quiet`.
@@ -191,6 +196,16 @@ pub fn warn(msg: &str) {
 pub fn verbose(msg: &str) {
     if is_verbose() {
         eprintln!("{}", render_verbose(msg, stderr_colors()));
+    }
+}
+
+/// Print a dimmed explanatory line to stderr, but only under `--verbose`:
+/// a detail about how togi chose to run a tool, as opposed to the
+/// `running <command>` log of the invocation itself. Always goes to stderr
+/// (never stdout), so machine output stays clean regardless of verbosity.
+pub fn verbose_note(msg: &str) {
+    if is_verbose() {
+        eprintln!("{}", render_verbose_note(msg, stderr_colors()));
     }
 }
 
@@ -324,6 +339,20 @@ mod tests {
     #[test]
     fn verbose_line_with_color_contains_ansi() {
         assert!(render_verbose("/tools/ruff check", true).contains(ESC));
+    }
+
+    #[test]
+    fn verbose_note_without_color_is_the_bare_message() {
+        let out = render_verbose_note("ignoring VIRTUAL_ENV=/elsewhere", false);
+        assert_eq!(out, "ignoring VIRTUAL_ENV=/elsewhere");
+    }
+
+    #[test]
+    fn verbose_note_with_color_is_dimmed() {
+        let out = render_verbose_note("ignoring VIRTUAL_ENV=/elsewhere", true);
+        assert!(out.contains(ESC), "{out}");
+        assert!(out.contains("ignoring VIRTUAL_ENV=/elsewhere"), "{out}");
+        assert!(!out.contains("running"), "{out}");
     }
 
     #[test]

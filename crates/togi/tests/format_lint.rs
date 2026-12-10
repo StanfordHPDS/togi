@@ -113,6 +113,7 @@ impl Sandbox {
             .env("TOGI_CONFIG_DIR", &self.user_dir)
             .env("TOGI_DATA_DIR", &self.data_dir)
             .env_remove("VIRTUAL_ENV")
+            .env_remove("UV_PROJECT_ENVIRONMENT")
             .args(args);
         cmd
     }
@@ -908,6 +909,48 @@ exit 1
         assert_eq!(items[1]["path"], "pyproject.toml");
         assert_eq!(items[0]["code"], "DEP001");
         assert_eq!(items[3]["code"], "DEP005");
+    }
+
+    #[test]
+    fn verbose_names_a_foreign_virtual_env_ignored_for_the_uv_project_environment() {
+        let sb = deptry_project(true, DEPTRY_VIOLATIONS_SHIM);
+        fs::create_dir_all(sb.project.join("envs/project/lib/python3.13/site-packages"))
+            .expect("create uv project environment");
+        let foreign = tempfile::tempdir().expect("foreign environment");
+        let assert = sb
+            .cmd(&["lint", "-v"])
+            .env("VIRTUAL_ENV", foreign.path())
+            .env("UV_PROJECT_ENVIRONMENT", "envs/project")
+            .assert()
+            .code(1);
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        let expected = format!(
+            "ignoring VIRTUAL_ENV={} in favor of the project environment {}",
+            foreign.path().display(),
+            fs::canonicalize(&sb.project)
+                .expect("canonical project root")
+                .join("envs/project")
+                .display()
+        );
+        assert!(stderr.lines().any(|line| line == expected), "{stderr}");
+        let site = fs::canonicalize(sb.project.join("envs/project/lib/python3.13/site-packages"))
+            .expect("canonical site-packages");
+        assert!(
+            stderr.contains(&site.display().to_string()),
+            "deptry reads the uv project environment: {stderr}"
+        );
+    }
+
+    #[test]
+    fn empty_virtual_env_and_uv_project_environment_are_treated_as_unset() {
+        let sb = deptry_project(true, DEPTRY_VIOLATIONS_SHIM);
+        sb.cmd(&["lint"])
+            .env("VIRTUAL_ENV", "")
+            .env("UV_PROJECT_ENVIRONMENT", "")
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains("main.py:1:8: DEP001"))
+            .stderr(predicate::str::contains("skipped the Python dependency check").not());
     }
 
     #[test]

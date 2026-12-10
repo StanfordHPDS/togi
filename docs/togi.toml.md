@@ -112,6 +112,17 @@ togi also skips rendered Markdown: an `X.md` that sits beside an `X.qmd` or
 case (`README.RMD`, `README.MD`). Naming the file explicitly
 (`togi format README.md`) still processes it.
 
+Quarto's render output directories are skipped the same way. A directory
+`X_files/` beside an `X.qmd` or `X.Rmd` holds that document's figures and
+supporting files; the source is matched as for rendered Markdown. A `libs/`
+directory directly inside any directory whose name ends in `_files` holds
+libraries Quarto copies in (`slides_files/libs/` with reveal.js and its
+plugins), so togi skips it even when no source sits beside the `_files`
+directory. Naming a file inside
+one of these directories (`togi format slides_files/libs/notes.md`) still
+processes it, and naming the directory itself walks it, although a `libs/`
+inside a named `X_files/` is still skipped.
+
 For Quarto and Markdown, togi wraps prose one sentence per line by default
 (panache's `wrap = "sentence"`), rather than reflowing paragraphs to a fixed
 width. togi's default also turns off panache's `missing-chunk-labels` lint,

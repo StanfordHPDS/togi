@@ -41,7 +41,9 @@ pub fn project_root(cwd: &Path, explicit_config: bool, project_config: Option<&P
 /// package-manager excludes ([`fsx::DEFAULT_EXCLUDES`]) and the `exclude`
 /// globs from `selection` (all anchored at `root`), then keep only the
 /// languages `selection` enables. Markdown rendered beside a `.qmd` or
-/// `.Rmd` source of the same name is skipped unless it is named in `paths`.
+/// `.Rmd` source of the same name, Quarto's `X_files/` render output
+/// directories beside such a source, and `libs/` directories inside any
+/// `*_files/` directory are skipped unless named in `paths`.
 /// Discovered paths come back relative to `cwd` when they sit beneath it, so
 /// tool output and summaries stay readable.
 ///

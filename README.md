@@ -142,10 +142,12 @@ failed, `2` usage error.
 ## Configuration
 
 togi needs no configuration. Out of the box it honors your `.gitignore`, skips
-hidden paths, the package-manager directories `renv/` and `rv/`, and Markdown
+hidden paths, the package-manager directories `renv/` and `rv/`, Markdown
 rendered beside a `.qmd`/`.Rmd` source of the same name (`README.md` next to
-`README.qmd`; naming the file explicitly still processes it), wraps
-Quarto/Markdown prose one sentence per line, and turns off panache's
+`README.qmd`), and Quarto's render output directories (`slides_files/` next to
+`slides.qmd`, and vendored libraries in any `*_files/libs/`); naming a file
+explicitly still processes it. It also wraps Quarto/Markdown prose one
+sentence per line and turns off panache's
 `missing-chunk-labels` lint (an existing panache config, project or user,
 replaces these last two; see `docs/togi.toml.md`). For SQL, it lints large
 files and leaves identifier case alone unless the project's or user's own

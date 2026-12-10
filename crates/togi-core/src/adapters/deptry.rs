@@ -35,9 +35,15 @@ impl DeptryPlatform {
     }
 }
 
+/// The environment variables that decide which Python environment deptry
+/// reads installed package metadata from.
 #[derive(Debug, Clone)]
 struct DeptryEnv {
+    /// `UV_PROJECT_ENVIRONMENT`, which uv resolves against the project root
+    /// when relative.
     project_environment: Option<PathBuf>,
+    /// `VIRTUAL_ENV`, the activated environment, which may belong to an
+    /// unrelated project or an IDE.
     virtual_env: Option<PathBuf>,
     platform: DeptryPlatform,
 }
@@ -45,22 +51,30 @@ struct DeptryEnv {
 impl DeptryEnv {
     fn current() -> DeptryEnv {
         DeptryEnv {
-            project_environment: None,
-            virtual_env: std::env::var_os("VIRTUAL_ENV").map(PathBuf::from),
+            project_environment: env_path("UV_PROJECT_ENVIRONMENT"),
+            virtual_env: env_path("VIRTUAL_ENV"),
             platform: DeptryPlatform::current(),
         }
     }
 
-    fn ignored_virtual_env(&self, _environment: &Path) -> Option<&Path> {
-        todo!()
+    /// The environment uv would use for the project at `root`: an existing
+    /// `UV_PROJECT_ENVIRONMENT`, then `<root>/.venv`. An existing
+    /// `VIRTUAL_ENV` is the fallback for projects managed some other way.
+    fn environment(&self, root: &Path) -> Option<PathBuf> {
+        self.project_environment
+            .as_ref()
+            .map(|path| root.join(path))
+            .filter(|path| path.is_dir())
+            .or_else(|| Some(root.join(".venv")).filter(|path| path.is_dir()))
+            .or_else(|| self.virtual_env.clone().filter(|path| path.is_dir()))
     }
 
-    fn environment(&self, root: &Path) -> Option<PathBuf> {
+    /// The existing `VIRTUAL_ENV` passed over in favor of `environment`,
+    /// when it names a different directory.
+    fn ignored_virtual_env(&self, environment: &Path) -> Option<&Path> {
         self.virtual_env
-            .as_ref()
-            .filter(|path| path.is_dir())
-            .cloned()
-            .or_else(|| root.join(".venv").is_dir().then(|| root.join(".venv")))
+            .as_deref()
+            .filter(|active| active.is_dir() && comparable(active) != comparable(environment))
     }
 
     fn site_packages_in(&self, environment: &Path) -> Option<PathBuf> {
@@ -130,6 +144,15 @@ impl ProjectLinter for DeptryAdapter {
         let Some(environment) = env.environment(&scope.root) else {
             return Ok(missing_environment());
         };
+        if ctx.verbose
+            && let Some(active) = env.ignored_virtual_env(&environment)
+        {
+            crate::term::verbose(&format!(
+                "ignoring VIRTUAL_ENV={} in favor of the project environment {}",
+                active.display(),
+                environment.display()
+            ));
+        }
         let Some(site_packages) = env.site_packages_in(&environment) else {
             return Ok(missing_environment());
         };
@@ -184,6 +207,14 @@ impl ProjectLinter for DeptryAdapter {
             notes: stderr_notes(&stderr),
         })
     }
+}
+
+/// A path from the environment variable `name`, treating an empty value as
+/// unset.
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 fn has_manifest(root: &Path) -> bool {

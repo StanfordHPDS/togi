@@ -35,8 +35,15 @@ impl DeptryPlatform {
     }
 }
 
+/// The environment variables that decide which Python environment deptry
+/// reads installed package metadata from.
 #[derive(Debug, Clone)]
 struct DeptryEnv {
+    /// `UV_PROJECT_ENVIRONMENT`, which uv resolves against the project root
+    /// when relative.
+    project_environment: Option<PathBuf>,
+    /// `VIRTUAL_ENV`, the activated environment, which may belong to an
+    /// unrelated project or an IDE.
     virtual_env: Option<PathBuf>,
     platform: DeptryPlatform,
 }
@@ -44,17 +51,30 @@ struct DeptryEnv {
 impl DeptryEnv {
     fn current() -> DeptryEnv {
         DeptryEnv {
-            virtual_env: std::env::var_os("VIRTUAL_ENV").map(PathBuf::from),
+            project_environment: env_path("UV_PROJECT_ENVIRONMENT"),
+            virtual_env: env_path("VIRTUAL_ENV"),
             platform: DeptryPlatform::current(),
         }
     }
 
+    /// The environment uv would use for the project at `root`: an existing
+    /// `UV_PROJECT_ENVIRONMENT`, then `<root>/.venv`. An existing
+    /// `VIRTUAL_ENV` is the fallback for projects managed some other way.
     fn environment(&self, root: &Path) -> Option<PathBuf> {
-        self.virtual_env
+        self.project_environment
             .as_ref()
+            .map(|path| root.join(path))
             .filter(|path| path.is_dir())
-            .cloned()
-            .or_else(|| root.join(".venv").is_dir().then(|| root.join(".venv")))
+            .or_else(|| Some(root.join(".venv")).filter(|path| path.is_dir()))
+            .or_else(|| self.virtual_env.clone().filter(|path| path.is_dir()))
+    }
+
+    /// The existing `VIRTUAL_ENV` passed over in favor of `environment`,
+    /// when it names a different directory.
+    fn ignored_virtual_env(&self, environment: &Path) -> Option<&Path> {
+        self.virtual_env
+            .as_deref()
+            .filter(|active| active.is_dir() && comparable(active) != comparable(environment))
     }
 
     fn site_packages_in(&self, environment: &Path) -> Option<PathBuf> {
@@ -124,6 +144,15 @@ impl ProjectLinter for DeptryAdapter {
         let Some(environment) = env.environment(&scope.root) else {
             return Ok(missing_environment());
         };
+        if ctx.verbose
+            && let Some(active) = env.ignored_virtual_env(&environment)
+        {
+            crate::term::verbose_note(&format!(
+                "ignoring VIRTUAL_ENV={} in favor of the project environment {}",
+                active.display(),
+                environment.display()
+            ));
+        }
         let Some(site_packages) = env.site_packages_in(&environment) else {
             return Ok(missing_environment());
         };
@@ -178,6 +207,16 @@ impl ProjectLinter for DeptryAdapter {
             notes: stderr_notes(&stderr),
         })
     }
+}
+
+/// A path from the environment variable `name`, treating an empty value as
+/// unset.
+fn env_path(name: &str) -> Option<PathBuf> {
+    non_empty_path(std::env::var_os(name))
+}
+
+fn non_empty_path(value: Option<OsString>) -> Option<PathBuf> {
+    value.filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 fn has_manifest(root: &Path) -> bool {
@@ -347,7 +386,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{DeptryAdapter, DeptryEnv, DeptryPlatform, filter_diagnostics, parse_output};
+    use super::{
+        DeptryAdapter, DeptryEnv, DeptryPlatform, filter_diagnostics, non_empty_path, parse_output,
+    };
     use crate::adapters::test_support::FakeToolPaths;
     use crate::adapters::{Position, ProjectLinter, ProjectScope, Severity, ToolCtx};
     use crate::config::Config;
@@ -369,8 +410,17 @@ mod tests {
 
     fn env(virtual_env: Option<PathBuf>, platform: DeptryPlatform) -> DeptryEnv {
         DeptryEnv {
+            project_environment: None,
             virtual_env,
             platform,
+        }
+    }
+
+    fn uv_env(project_environment: Option<PathBuf>, virtual_env: Option<PathBuf>) -> DeptryEnv {
+        DeptryEnv {
+            project_environment,
+            virtual_env,
+            platform: DeptryPlatform::current(),
         }
     }
 
@@ -466,47 +516,138 @@ mod tests {
         assert!(provider.python_requests().is_empty());
     }
 
+    #[test]
+    fn project_dot_venv_wins_over_a_foreign_virtual_env() {
+        let project = tempfile::tempdir().expect("project");
+        let foreign = tempfile::tempdir().expect("foreign");
+        let dot_venv = project.path().join(".venv");
+        fs::create_dir_all(&dot_venv).unwrap();
+        let env = uv_env(None, Some(foreign.path().to_path_buf()));
+        assert_eq!(env.environment(project.path()), Some(dot_venv.clone()));
+        assert_eq!(env.ignored_virtual_env(&dot_venv), Some(foreign.path()));
+    }
+
+    #[test]
+    fn uv_project_environment_wins_whether_relative_or_absolute() {
+        let project = tempfile::tempdir().expect("project");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let foreign = tempfile::tempdir().expect("foreign");
+        let root = project.path();
+        fs::create_dir_all(root.join(".venv")).unwrap();
+        fs::create_dir_all(root.join("envs/project")).unwrap();
+
+        let relative = uv_env(
+            Some(PathBuf::from("envs/project")),
+            Some(foreign.path().to_path_buf()),
+        );
+        assert_eq!(relative.environment(root), Some(root.join("envs/project")));
+
+        let absolute = uv_env(
+            Some(elsewhere.path().to_path_buf()),
+            Some(foreign.path().to_path_buf()),
+        );
+        assert_eq!(
+            absolute.environment(root),
+            Some(elsewhere.path().to_path_buf())
+        );
+    }
+
+    #[test]
+    fn missing_uv_project_environment_falls_back_to_dot_venv() {
+        let project = tempfile::tempdir().expect("project");
+        let foreign = tempfile::tempdir().expect("foreign");
+        let root = project.path();
+        fs::create_dir_all(root.join(".venv")).unwrap();
+        let env = uv_env(
+            Some(PathBuf::from("absent")),
+            Some(foreign.path().to_path_buf()),
+        );
+        assert_eq!(env.environment(root), Some(root.join(".venv")));
+    }
+
+    #[test]
+    fn virtual_env_is_used_when_the_root_has_no_project_environment() {
+        let project = tempfile::tempdir().expect("project");
+        let active = tempfile::tempdir().expect("active");
+        let env = uv_env(
+            Some(PathBuf::from("absent")),
+            Some(active.path().to_path_buf()),
+        );
+        assert_eq!(
+            env.environment(project.path()),
+            Some(active.path().to_path_buf())
+        );
+        assert_eq!(env.ignored_virtual_env(active.path()), None);
+    }
+
+    #[test]
+    fn nonexistent_virtual_env_is_ignored() {
+        let project = tempfile::tempdir().expect("project");
+        let root = project.path();
+        let env = uv_env(None, Some(root.join("absent")));
+        assert_eq!(env.environment(root), None);
+
+        let dot_venv = root.join(".venv");
+        fs::create_dir_all(&dot_venv).unwrap();
+        assert_eq!(env.environment(root), Some(dot_venv.clone()));
+        assert_eq!(env.ignored_virtual_env(&dot_venv), None);
+    }
+
+    #[test]
+    fn empty_environment_variables_are_treated_as_unset() {
+        assert_eq!(non_empty_path(None), None);
+        assert_eq!(non_empty_path(Some("".into())), None);
+        assert_eq!(
+            non_empty_path(Some("envs/project".into())),
+            Some(PathBuf::from("envs/project"))
+        );
+    }
+
+    #[test]
+    fn virtual_env_naming_the_project_environment_is_not_reported_as_ignored() {
+        let project = tempfile::tempdir().expect("project");
+        let dot_venv = project.path().join(".venv");
+        fs::create_dir_all(&dot_venv).unwrap();
+        let env = uv_env(None, Some(project.path().join("./.venv")));
+        assert_eq!(env.environment(project.path()), Some(dot_venv.clone()));
+        assert_eq!(env.ignored_virtual_env(&dot_venv), None);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn existing_virtual_env_wins_and_missing_virtual_env_falls_back_to_dot_venv() {
+    fn project_dot_venv_is_passed_to_deptry_over_a_foreign_virtual_env() {
         let temp = tempfile::tempdir().expect("tempdir");
+        let foreign = tempfile::tempdir().expect("foreign");
         let root = temp.path();
-        fs::write(
-            root.join("pyproject.toml"),
-            "[project]\nname='x'\nversion='0.1.0'\n",
-        )
-        .unwrap();
-        let active = root.join("active");
-        let fallback = root.join(".venv");
-        fs::create_dir_all(active.join("lib/python3.13/site-packages")).unwrap();
-        fs::create_dir_all(fallback.join("lib/python3.12/site-packages")).unwrap();
+        setup_project(root);
+        let foreign_site = foreign.path().join("lib/python3.13/site-packages");
+        fs::create_dir_all(&foreign_site).unwrap();
 
-        let (adapter, provider, record) =
-            shim_adapter(root, Some(active.clone()), fixture("clean.json"));
-        adapter
-            .lint_project(
-                &scope(root, &["main.py"], true),
-                &ctx(&provider, &Config::default()),
-            )
-            .unwrap();
-        assert!(
-            fs::read_to_string(record)
-                .unwrap()
-                .contains(&active.display().to_string())
+        let (adapter, provider, record) = shim_adapter(
+            root,
+            Some(foreign.path().to_path_buf()),
+            fixture("clean.json"),
         );
-
-        let (adapter, provider, record) =
-            shim_adapter(root, Some(root.join("absent")), fixture("clean.json"));
         adapter
             .lint_project(
                 &scope(root, &["main.py"], true),
                 &ctx(&provider, &Config::default()),
             )
             .unwrap();
+        let call = fs::read_to_string(record).unwrap();
+        let project_site = fs::canonicalize(root.join(".venv/lib/python3.13/site-packages"))
+            .unwrap()
+            .display()
+            .to_string();
+        assert!(call.contains(&project_site), "{call}");
         assert!(
-            fs::read_to_string(record)
-                .unwrap()
-                .contains(&fallback.display().to_string())
+            !call.contains(
+                &fs::canonicalize(&foreign_site)
+                    .unwrap()
+                    .display()
+                    .to_string()
+            ),
+            "{call}"
         );
     }
 
@@ -519,6 +660,7 @@ mod tests {
         let relative = environment.path().strip_prefix(&cwd).unwrap().to_path_buf();
         let project = tempfile::tempdir().unwrap();
         setup_project(project.path());
+        fs::remove_dir_all(project.path().join(".venv")).unwrap();
         let (_, provider, record) = shim_adapter(project.path(), None, fixture("clean.json"));
         let adapter = DeptryAdapter::with_env(env(Some(relative), DeptryPlatform::Unix));
         adapter
@@ -884,6 +1026,7 @@ mod online_tests {
         fs::write(root.join("main.py"), source).unwrap();
         let provider = FakeToolPaths::with_python(TOOL, python.to_str().expect("utf8 path"));
         DeptryAdapter::with_env(DeptryEnv {
+            project_environment: None,
             virtual_env: site
                 .parent()
                 .and_then(Path::parent)
@@ -936,6 +1079,7 @@ mod online_tests {
         let provider = FakeToolPaths::with_python(TOOL, python.to_str().expect("utf8 path"));
         let config = Config::default();
         let result = DeptryAdapter::with_env(DeptryEnv {
+            project_environment: None,
             virtual_env: Some(environment),
             platform: DeptryPlatform::current(),
         })
@@ -965,6 +1109,67 @@ mod online_tests {
             "{:?}",
             result.diagnostics
         );
+    }
+
+    #[test]
+    #[ignore = "downloads real uv and deptry from the network"]
+    fn real_deptry_reads_the_project_environment_over_a_foreign_virtual_env() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let python = install_tool_python(&scratch.path().join("cache"));
+        let project = scratch.path().join("project");
+        let site = project.join(".venv/lib/python3.13/site-packages");
+        fs::create_dir_all(site.join("sklearn")).unwrap();
+        fs::write(site.join("sklearn/__init__.py"), "").unwrap();
+        write_distribution(
+            &site,
+            "scikit_learn-1.6.1",
+            "Metadata-Version: 2.1\nName: scikit-learn\nVersion: 1.6.1\n",
+            None,
+            "sklearn/__init__.py,,\n",
+        );
+        fs::create_dir_all(site.join("google/cloud/bigquery")).unwrap();
+        fs::write(site.join("google/cloud/bigquery/__init__.py"), "").unwrap();
+        write_distribution(
+            &site,
+            "google_cloud_bigquery-3.30.0",
+            "Metadata-Version: 2.1\nName: google-cloud-bigquery\nVersion: 3.30.0\n",
+            None,
+            "google/cloud/bigquery/__init__.py,,\n",
+        );
+        fs::write(
+            project.join("pyproject.toml"),
+            "[project]\nname = 'demo'\nversion = '0.1.0'\n\
+             dependencies = ['scikit-learn>=1.6', 'google-cloud-bigquery>=3']\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("main.py"),
+            "from sklearn.linear_model import LogisticRegression\n\
+             from google.cloud import bigquery\n\
+             \n\
+             print(LogisticRegression, bigquery)\n",
+        )
+        .unwrap();
+        let foreign = scratch.path().join("foreign");
+        fs::create_dir_all(foreign.join("lib/python3.13/site-packages")).unwrap();
+
+        let provider = FakeToolPaths::with_python(TOOL, python.to_str().expect("utf8 path"));
+        let result = DeptryAdapter::with_env(DeptryEnv {
+            project_environment: None,
+            virtual_env: Some(foreign),
+            platform: DeptryPlatform::Unix,
+        })
+        .lint_project(
+            &ProjectScope {
+                root: project.clone(),
+                files: vec![project.join("main.py")],
+                whole_project: true,
+            },
+            &ToolCtx::new(&provider, &Config::default(), false),
+        )
+        .expect("run real deptry");
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        assert!(result.notes.is_empty(), "{:?}", result.notes);
     }
 
     #[test]

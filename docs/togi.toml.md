@@ -141,11 +141,20 @@ user-level config at `~/.config/panache/config.toml` (or
 
 The dependency check runs only when Python files are selected, this key is
 `true`, and the project root contains `pyproject.toml` or `requirements.txt`.
-It uses an existing `VIRTUAL_ENV` when that directory exists, then falls back
-to `<root>/.venv`. The environment must contain `lib/python*/site-packages` on
-Unix or `Lib/site-packages` on Windows. If no usable environment exists, togi
-does not install deptry, does not change the exit status, and prints one note
-on stderr suggesting `uv sync`.
+It reads the environment uv would use for the project, taking the first of
+these that names an existing directory:
+
+1. `UV_PROJECT_ENVIRONMENT`, resolved against the project root when relative,
+   as uv does;
+2. `<root>/.venv`;
+3. `VIRTUAL_ENV`, for environments managed outside uv and activated by hand.
+
+An activated `VIRTUAL_ENV` that belongs to another project or an IDE is
+therefore ignored whenever the project has its own environment;
+`togi lint -v` reports when that happens. The environment must contain
+`lib/python*/site-packages` on Unix or `Lib/site-packages` on Windows. If no
+usable environment exists, togi does not install deptry, does not change the
+exit status, and prints one note on stderr suggesting `uv sync`.
 
 deptry scans the whole project once. On a whole-project invocation, togi
 reports both selected-source and dependency-declaration findings. With

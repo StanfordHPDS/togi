@@ -164,9 +164,12 @@ dialect = "duckdb"
 
 Python linting also checks declared dependencies with deptry by default. The
 check runs when the project root has `pyproject.toml` or `requirements.txt` and
-an existing `VIRTUAL_ENV`, or the root `.venv` when that variable does not name
-an existing directory, has `site-packages`. With no usable environment,
-linting continues successfully and prints one note that suggests `uv sync`.
+the project environment has `site-packages`. togi looks for the environment
+uv would use: `UV_PROJECT_ENVIRONMENT` when it names an existing directory,
+then the root `.venv`, and only then an activated `VIRTUAL_ENV`, so an
+unrelated environment activated by a shell or IDE does not hide the project's
+installed packages. With no usable environment, linting continues successfully
+and prints one note that suggests `uv sync`.
 deptry scans the project once, but
 togi reports source findings only for the Python files selected by the command;
 declaration findings appear only for a whole-project run. `togi lint --fix`

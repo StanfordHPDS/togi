@@ -1,7 +1,7 @@
 //! Gitignore-aware file walker.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
@@ -77,6 +77,15 @@ pub struct WalkOutcome {
 /// `.gitignore` or `excludes` still counts. An explicit file target is
 /// exempt from this too, even when its directory is walked in the same call.
 ///
+/// Quarto's render output directories are pruned (never descended into):
+/// a directory `X_files/` beside a file named `X.qmd` or `X.Rmd`, with the
+/// source matched as for rendered markdown, and a `libs/` directory directly
+/// inside any directory whose name ends in `_files`, even without a source,
+/// because that is where Quarto copies vendored libraries. A directory named
+/// explicitly is walked even when it would be pruned, as for a hidden or
+/// gitignored directory, but the directories beneath it are judged as usual;
+/// an explicit file inside a pruned directory is processed like any other.
+///
 /// Exclude globs are rooted at `exclude_root` when given — the project
 /// root, so anchored patterns like `data/**` mean the same thing no matter
 /// which subdirectory is targeted. Without it they are rooted at each
@@ -121,6 +130,9 @@ pub fn walk(
             .git_global(false)
             .git_exclude(false)
             .overrides(overrides)
+            // The walker never applies this to the target itself (depth 0),
+            // so a directory named explicitly is always walked.
+            .filter_entry(|entry| !is_quarto_output_dir(entry))
             .build();
         for entry in walker {
             match entry {
@@ -203,7 +215,39 @@ fn is_rendered_markdown(
     rendered
 }
 
-/// The directory to list for a file whose parent is `parent`. A bare file
+/// Suffix Quarto appends to a document's stem to name the directory that
+/// holds its render output (`slides.qmd` renders into `slides_files/`).
+const QUARTO_OUTPUT_DIR_SUFFIX: &str = "_files";
+
+/// Whether `entry` is a directory of Quarto render output that the walk
+/// should not descend into; see [`is_quarto_output_dir_path`].
+fn is_quarto_output_dir(entry: &ignore::DirEntry) -> bool {
+    entry.file_type().is_some_and(|ft| ft.is_dir()) && is_quarto_output_dir_path(entry.path())
+}
+
+/// Whether the directory at `path` holds Quarto render output: a `libs`
+/// directory directly inside a directory whose name ends in `_files`, or a
+/// `<stem>_files` directory whose parent also holds a `.qmd` or `.Rmd` file
+/// named `<stem>`. Names that are not valid UTF-8 never match.
+fn is_quarto_output_dir_path(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    if name == "libs" {
+        return path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .is_some_and(|parent| parent.ends_with(QUARTO_OUTPUT_DIR_SUFFIX));
+    }
+    let (Some(stem), Some(parent)) = (name.strip_suffix(QUARTO_OUTPUT_DIR_SUFFIX), path.parent())
+    else {
+        return false;
+    };
+    quarto_source_stems(listing_dir(parent)).contains(OsStr::new(stem))
+}
+
+/// The directory to list for an entry whose parent is `parent`. A bare
 /// name such as `doc.md` has an empty parent, which names no directory on
 /// disk; it stands for the current directory.
 fn listing_dir(parent: &Path) -> &Path {
@@ -708,6 +752,263 @@ mod tests {
             rel_names(&files, root),
             vec!["doc.final.md", "doc.qmd", "doc.qmd.md", "document.md"]
         );
+    }
+
+    /// A Quarto document's `<stem>_files/` directory holds its render output
+    /// (figures, vendored libraries), so it is skipped as a whole.
+    #[test]
+    fn walk_skips_a_files_directory_beside_a_qmd_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "slides.qmd", "");
+        write(root, "slides_files/libs/revealjs/plugin/demo/README.md", "");
+        write(root, "slides_files/figure-html/notes.md", "");
+        write(root, "slides_files/helper.R", "");
+
+        let files = walk(&[root.to_path_buf()], &[], None).unwrap().files;
+
+        assert_eq!(rel_names(&files, root), vec!["slides.qmd"]);
+    }
+
+    #[test]
+    fn walk_skips_a_files_directory_beside_an_rmd_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "report.Rmd", "");
+        write(root, "report_files/figure-html/notes.md", "");
+        write(root, "report_files/helper.R", "");
+
+        let files = walk(&[root.to_path_buf()], &[], None).unwrap().files;
+
+        assert_eq!(rel_names(&files, root), vec!["report.Rmd"]);
+    }
+
+    /// The source extension is matched without regard to ASCII case, as for
+    /// rendered markdown. Each spelling gets its own directory so no two
+    /// names differ only by case.
+    #[test]
+    fn walk_matches_the_files_directory_source_extension_case_insensitively() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (dir, source) in [
+            ("a", "doc.QMD"),
+            ("b", "doc.Qmd"),
+            ("c", "doc.rmd"),
+            ("d", "doc.RMD"),
+        ] {
+            write(root, &format!("{dir}/{source}"), "");
+            write(root, &format!("{dir}/doc_files/helper.R"), "");
+        }
+
+        let files = walk(&[root.to_path_buf()], &[], None).unwrap().files;
+
+        assert_eq!(
+            rel_names(&files, root),
+            vec!["a/doc.QMD", "b/doc.Qmd", "c/doc.rmd", "d/doc.RMD"]
+        );
+    }
+
+    /// Quarto copies vendored libraries into `<stem>_files/libs/`; that
+    /// directory is skipped even when no source sits beside `<stem>_files/`,
+    /// while the rest of an unpaired `_files` directory is still walked.
+    #[test]
+    fn walk_skips_libs_inside_any_files_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "slides_files/libs/revealjs/plugin/demo/README.md", "");
+        write(root, "slides_files/notes.md", "");
+        write(root, "deep/site_files/libs/bootstrap/README.md", "");
+
+        let files = walk(&[root.to_path_buf()], &[], None).unwrap().files;
+
+        assert_eq!(rel_names(&files, root), vec!["slides_files/notes.md"]);
+    }
+
+    /// Without a sibling source, a `_files` directory is ordinary project
+    /// content.
+    #[test]
+    fn walk_keeps_a_files_directory_without_a_sibling_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "data_files/clean.R", "");
+        write(root, "data_files/notes.md", "");
+        write(root, "other/data.qmd", "");
+
+        let files = walk(&[root.to_path_buf()], &[], None).unwrap().files;
+
+        assert_eq!(
+            rel_names(&files, root),
+            vec![
+                "data_files/clean.R",
+                "data_files/notes.md",
+                "other/data.qmd"
+            ]
+        );
+    }
+
+    /// A `libs` directory is skipped only directly inside a `_files`
+    /// directory.
+    #[test]
+    fn walk_keeps_a_libs_directory_outside_a_files_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "libs/helpers.R", "");
+        write(root, "R/libs/util.R", "");
+        write(root, "slides_files/extra/libs/util.R", "");
+
+        let files = walk(&[root.to_path_buf()], &[], None).unwrap().files;
+
+        assert_eq!(
+            rel_names(&files, root),
+            vec![
+                "R/libs/util.R",
+                "libs/helpers.R",
+                "slides_files/extra/libs/util.R"
+            ]
+        );
+    }
+
+    /// Only an exact stem match counts, and only a file counts as a source.
+    #[test]
+    fn walk_keeps_a_files_directory_whose_stem_only_resembles_a_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "slides.qmd", "");
+        write(root, "slide_files/a.R", "");
+        write(root, "slides.qmd_files/b.R", "");
+        write(root, "other.qmd/inner.R", "");
+        write(root, "other_files/c.R", "");
+
+        let files = walk(&[root.to_path_buf()], &[], None).unwrap().files;
+
+        assert_eq!(
+            rel_names(&files, root),
+            vec![
+                "other.qmd/inner.R",
+                "other_files/c.R",
+                "slide_files/a.R",
+                "slides.qmd",
+                "slides.qmd_files/b.R",
+            ]
+        );
+    }
+
+    /// The sibling source is looked up on disk, so one hidden by
+    /// `.gitignore` still marks its `_files` directory as render output.
+    #[test]
+    fn walk_skips_a_files_directory_beside_a_gitignored_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, ".gitignore", "*.qmd\n");
+        write(root, "slides.qmd", "");
+        write(root, "slides_files/helper.R", "");
+        write(root, "analysis.R", "");
+
+        let files = walk(&[root.to_path_buf()], &[], None).unwrap().files;
+
+        assert_eq!(rel_names(&files, root), vec!["analysis.R"]);
+    }
+
+    /// Naming a file inside a skipped directory is an intentional request to
+    /// process it, like any other explicit file target.
+    #[test]
+    fn walk_returns_an_explicit_file_inside_a_skipped_files_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "slides.qmd", "");
+        write(root, "slides_files/helper.R", "");
+        write(root, "slides_files/libs/revealjs/plugin/demo/README.md", "");
+
+        let files = walk(
+            &[
+                root.join("slides_files/helper.R"),
+                root.join("slides_files/libs/revealjs/plugin/demo/README.md"),
+            ],
+            &[],
+            None,
+        )
+        .unwrap()
+        .files;
+
+        assert_eq!(
+            rel_names(&files, root),
+            vec![
+                "slides_files/helper.R",
+                "slides_files/libs/revealjs/plugin/demo/README.md",
+            ]
+        );
+    }
+
+    /// A directory named explicitly is walked even when it would be skipped,
+    /// as for a hidden or gitignored directory; the directories beneath it
+    /// are still judged as usual, so its `libs/` stays skipped.
+    #[test]
+    fn walk_walks_an_explicit_files_directory_but_still_skips_its_libs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "slides.qmd", "");
+        write(root, "slides_files/helper.R", "");
+        write(root, "slides_files/libs/revealjs/README.md", "");
+
+        let files = walk(&[root.join("slides_files")], &[], None).unwrap().files;
+
+        assert_eq!(rel_names(&files, root), vec!["slides_files/helper.R"]);
+    }
+
+    /// An explicit `libs` directory inside a `_files` directory is walked,
+    /// even alongside a walk of the project that skips it.
+    #[test]
+    fn walk_walks_an_explicit_libs_directory_inside_a_files_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "slides.qmd", "");
+        write(root, "slides_files/helper.R", "");
+        write(root, "slides_files/libs/revealjs/README.md", "");
+
+        let files = walk(
+            &[root.to_path_buf(), root.join("slides_files/libs")],
+            &[],
+            None,
+        )
+        .unwrap()
+        .files;
+
+        assert_eq!(
+            rel_names(&files, root),
+            vec!["slides.qmd", "slides_files/libs/revealjs/README.md"]
+        );
+    }
+
+    /// Skipped directories are pruned, not filtered file by file: the walk
+    /// never descends into them, so an unreadable directory inside one
+    /// produces no warning.
+    #[cfg(unix)]
+    #[test]
+    fn walk_prunes_skipped_files_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "slides.qmd", "");
+        write(root, "slides_files/locked/inner.R", "");
+        write(root, "orphan_files/libs/locked/inner.R", "");
+        let locked = [
+            root.join("slides_files/locked"),
+            root.join("orphan_files/libs/locked"),
+        ];
+        for dir in &locked {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+
+        let outcome = walk(&[root.to_path_buf()], &[], None);
+
+        for dir in &locked {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let outcome = outcome.unwrap();
+        assert_eq!(rel_names(&outcome.files, root), vec!["slides.qmd"]);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
     }
 
     /// A permission-denied subtree must not silently shrink the target set:

@@ -510,6 +510,86 @@ exit $status
             .stdout(predicate::str::contains("would reformat: README.md"));
     }
 
+    /// A misformatted vendored file under a Quarto `_files/libs/`
+    /// directory, as Quarto copies in for a reveal.js deck.
+    const VENDORED_README: &str = "slides_files/libs/revealjs/plugin/demo/README.md";
+    const VENDORED_README_TEXT: &str =
+        "# Demo plugin\nA   vendored   README   with *odd*   spacing.\n\n* one\n* two\n";
+
+    /// Vendored libraries Quarto copies into `<stem>_files/libs/` are
+    /// render output, skipped even without the source beside them.
+    #[test]
+    fn format_check_skips_vendored_files_in_a_quarto_files_libs_directory() {
+        let sb = shimmed();
+        sb.cmd(&["format"]).assert().success();
+        sb.write_file(VENDORED_README, VENDORED_README_TEXT);
+
+        sb.cmd(&["format", "--check"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("slides_files").not());
+    }
+
+    /// A `<stem>_files/` directory beside its `.Rmd` source is render
+    /// output as a whole.
+    #[test]
+    fn format_check_skips_a_files_directory_beside_an_rmd_source() {
+        let sb = shimmed();
+        sb.cmd(&["format"]).assert().success();
+        sb.write_file("paper.Rmd", "# Title\n\nA tidy paragraph.\n");
+        sb.write_file("paper_files/figure-html/caption.md", "A   rendered note.\n");
+        sb.write_file("paper_files/helper.R", "x=1\n");
+
+        sb.cmd(&["format", "--check"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("paper_files").not());
+    }
+
+    /// Without a sibling source and outside `libs/`, a `_files` directory
+    /// is ordinary project content.
+    #[test]
+    fn format_check_processes_a_files_directory_without_a_source() {
+        let sb = shimmed();
+        sb.cmd(&["format"]).assert().success();
+        sb.write_file("data_files/notes.md", "A   hand-written note.\n");
+
+        sb.cmd(&["format", "--check"])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(
+                "would reformat: data_files/notes.md",
+            ));
+    }
+
+    /// A `libs` directory outside any `_files` directory is ordinary
+    /// project content.
+    #[test]
+    fn format_check_processes_a_libs_directory_outside_a_files_directory() {
+        let sb = shimmed();
+        sb.cmd(&["format"]).assert().success();
+        sb.write_file("libs/helpers.R", "x=1\n");
+
+        sb.cmd(&["format", "--check"])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains("would reformat: libs/helpers.R"));
+    }
+
+    /// Naming a vendored file on the command line still processes it.
+    #[test]
+    fn format_processes_a_vendored_file_named_explicitly() {
+        let sb = shimmed();
+        sb.write_file(VENDORED_README, VENDORED_README_TEXT);
+
+        sb.cmd(&["format", "--check", VENDORED_README])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(format!(
+                "would reformat: {VENDORED_README}"
+            )));
+    }
+
     #[test]
     fn a_crashing_tool_is_reported_without_hiding_the_other_results() {
         let sb = shimmed();
@@ -683,6 +763,28 @@ exit $status
                 predicate::str::contains("notes.md:3:7: extra-spaces paragraph has extra spaces")
                     .and(predicate::str::contains("report.qmd:3:7: extra-spaces"))
                     .and(predicate::str::contains("README.md").not()),
+            )
+            .stderr(predicate::str::contains("found 2 issues"));
+    }
+
+    /// With markdown linting enabled, files in Quarto `_files/` render
+    /// output are still skipped, while hand-written markdown is linted.
+    #[test]
+    fn lint_skips_quarto_files_directories() {
+        let sb = shimmed();
+        sb.write_project_config("[lint]\nlanguages = [\"quarto\", \"markdown\"]\n");
+        sb.write_file(VENDORED_README, VENDORED_README_TEXT);
+        sb.write_file("paper.Rmd", "# Title\n\nA tidy paragraph.\n");
+        sb.write_file("paper_files/figure-html/caption.md", "A   rendered note.\n");
+
+        sb.cmd(&["lint"])
+            .assert()
+            .code(1)
+            .stdout(
+                predicate::str::contains("notes.md:3:7: extra-spaces paragraph has extra spaces")
+                    .and(predicate::str::contains("report.qmd:3:7: extra-spaces"))
+                    .and(predicate::str::contains("slides_files").not())
+                    .and(predicate::str::contains("paper_files").not()),
             )
             .stderr(predicate::str::contains("found 2 issues"));
     }
